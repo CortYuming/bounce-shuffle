@@ -143,6 +143,14 @@
   .filter .rel-toggle { margin: 0; gap: 5px; font-size: 13px; }
   .filter .rel-toggle[aria-pressed="true"] { background: var(--rel-tint); border-color: var(--rel); color: var(--rel); }
   #released-count { font-variant-numeric: tabular-nums; }
+  /* Shows the released tracks in the list in place, faded and tagged. */
+  .filter .sw { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; border-radius: 999px; font-size: 13px; }
+  .sw .knob { width: 26px; height: 15px; border-radius: 999px; background: var(--line); position: relative; flex: none; transition: background .15s; }
+  .sw .knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--card); transition: left .15s; }
+  .sw[aria-pressed="true"] { border-color: var(--rel); color: var(--rel); }
+  .sw[aria-pressed="true"] .knob { background: var(--rel); }
+  .sw[aria-pressed="true"] .knob::after { left: 13px; }
+  @media (prefers-reduced-motion: reduce) { .sw .knob, .sw .knob::after { transition: none; } }
   li mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1px; }
   li.empty { justify-content: center; color: var(--muted); font-size: 13px; padding: 20px 10px; cursor: default; }
   li.empty:hover { background: none; }
@@ -200,9 +208,9 @@
     <button id="show-played" class="hist" aria-pressed="false" aria-label="History" title="History (H)">
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
     </button>
-    <button class="chip" data-days="1" aria-pressed="false" title="Modified today (1)" aria-label="Modified today">Today<span class="x" aria-hidden="true">&times;</span></button>
-    <button class="chip" data-days="3" aria-pressed="false" title="Modified within 3 days (3)" aria-label="Modified within 3 days">3 days<span class="x" aria-hidden="true">&times;</span></button>
-    <button class="chip" data-days="7" aria-pressed="false" title="Modified within 7 days (7)" aria-label="Modified within 7 days">7 days<span class="x" aria-hidden="true">&times;</span></button>
+    <button class="chip" data-range="today" aria-pressed="false" title="Modified today (1)" aria-label="Modified today">Today<span class="x" aria-hidden="true">&times;</span></button>
+    <button class="chip" data-range="month" aria-pressed="false" title="Modified this month (2)" aria-label="Modified this month">This month<span class="x" aria-hidden="true">&times;</span></button>
+    <button class="chip" data-range="last" aria-pressed="false" title="Modified last month (3)" aria-label="Modified last month">Last month<span class="x" aria-hidden="true">&times;</span></button>
     <span class="search">
       <!-- search from Lucide (ISC) -->
       <svg class="ico" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -210,6 +218,7 @@
       <button id="clear-query" class="clr" aria-label="Clear name filter" hidden>&times;</button>
     </span>
     <span id="count" class="count"></span>
+    <button id="show-marked" class="sw" aria-pressed="false" title="Show released tracks in the list" aria-label="Show released tracks in the list"><span class="knob" aria-hidden="true"></span>Released</button>
     <!-- disc-3 from Lucide (ISC) -->
     <button id="show-released" class="hist rel-toggle" aria-pressed="false" aria-label="Released tracks" title="Released tracks">
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M6 12c0-1.7.7-3.2 1.8-4.2"/><circle cx="12" cy="12" r="2"/><path d="M18 12c0 1.7-.7 3.2-1.8 4.2"/></svg>
@@ -393,10 +402,10 @@ let allTracks = new Map(); // key -> File (newest export)
 let tracks = allTracks; // allTracks narrowed by the date filter; the round plays these
 
 // --- Date filter ---
-// Keeps tracks whose newest export was modified within the last N days,
-// counting today as the first: 3 is today, yesterday and the day before,
-// each from midnight. 0 means no filter. Not remembered between visits.
-let within = 0;
+// Keeps tracks whose newest export was modified today, this month or last
+// month, each from midnight; last month ends where this month begins. ''
+// means no filter. Not remembered between visits.
+let within = '';
 // Keeps tracks whose file name matches this text, ignoring case: words split
 // by spaces must all be in the name, and an upper-case OR between words
 // offers another set of words, as in Google and X search. Empty means no
@@ -420,6 +429,9 @@ try {
 } catch {}
 const stay = new Set(); // marked in this round, still listed in place
 let showReleased = false; // not remembered between visits
+// The Released switch: marked tracks stay in the list, faded and tagged, and
+// are still not played. Off at every visit.
+let showMarked = false;
 // The tracks the round plays: those kept by the filters, less any marked.
 const playable = () => [...tracks.keys()].filter(k => !released.has(k));
 
@@ -438,11 +450,22 @@ function nameMatches(name, groups) {
   return !groups.length || groups.some(g => g.every(w => n.includes(w)));
 }
 
-function sinceMidnight(days) {
+// The modification times the date filter keeps, as [from, to).
+function dateRange() {
   const d = new Date();
   d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - (days - 1));
-  return d.getTime();
+  if (within === 'today') return [d.getTime(), Infinity];
+  d.setDate(1);
+  if (within === 'month') return [d.getTime(), Infinity];
+  const to = d.getTime();
+  d.setMonth(d.getMonth() - 1);
+  return [d.getTime(), to];
+}
+
+function inDateRange(t) {
+  if (!within) return true;
+  const [from, to] = dateRange();
+  return t >= from && t < to;
 }
 
 // Whether the filters keep a Released entry: judged by its newest export
@@ -453,7 +476,7 @@ function releasedKept([key, e]) {
   const f = allTracks.get(key);
   const groups = queryGroups();
   if (!f) return !within && nameMatches(e.name, groups);
-  return f.lastModified >= (within ? sinceMidnight(within) : -Infinity) && nameMatches(f.name, groups);
+  return inDateRange(f.lastModified) && nameMatches(f.name, groups);
 }
 
 // How many tracks the filters keep but the Released mark leaves out of the
@@ -462,10 +485,9 @@ const hiddenMatches = () => filtered()
   ? [...released].filter(e => !tracks.has(e[0]) && releasedKept(e)).length : 0;
 
 function applyFilter() {
-  const since = within ? sinceMidnight(within) : -Infinity;
   const groups = queryGroups();
   tracks = new Map([...allTracks].filter(([k, f]) =>
-    (!released.has(k) || stay.has(k)) && f.lastModified >= since && nameMatches(f.name, groups)));
+    (!released.has(k) || stay.has(k) || showMarked) && inDateRange(f.lastModified) && nameMatches(f.name, groups)));
 }
 
 async function canRead(handle) {
@@ -813,11 +835,10 @@ function logPlay(key) {
 }
 
 function renderPlayed() {
-  const since = within ? sinceMidnight(within) : -Infinity;
   const groups = queryGroups();
   const shown = playLog.filter(e => {
     const f = allTracks.get(e.key);
-    return (f ? f.lastModified : e.lastModified) >= since && nameMatches(e.name, groups);
+    return inDateRange(f ? f.lastModified : e.lastModified) && nameMatches(e.name, groups);
   });
   $('count').textContent = filtered() ? `${shown.length} of ${playLog.length} played` : `${playLog.length} played`;
   if (!shown.length) {
@@ -1000,6 +1021,7 @@ function render() {
   $('show-played').setAttribute('aria-pressed', showPlayed);
   $('show-released').setAttribute('aria-pressed', showReleased);
   $('released-count').textContent = released.size;
+  $('show-marked').setAttribute('aria-pressed', showMarked);
   $('head').hidden = showPlayed ? !playLog.length : showReleased ? !released.size : !tracks.size;
   // The played list keeps its own order, newest first.
   const s = showReleased ? relSort : sort;
@@ -1011,7 +1033,7 @@ function render() {
   $('head').querySelector('[data-sort="date"]').textContent = showPlayed ? 'Played' : showReleased ? 'Released' : 'Modified';
   $('filter').hidden = !allTracks.size;
   for (const el of $('filter').querySelectorAll('.chip')) {
-    el.setAttribute('aria-pressed', +el.dataset.days === within);
+    el.setAttribute('aria-pressed', el.dataset.range === within);
   }
   $('query').classList.toggle('on', !!query);
   $('clear-query').hidden = !query;
@@ -1039,8 +1061,9 @@ function render() {
     const li = document.createElement('li');
     li.className = 'empty';
     li.textContent = query ? `No tracks match "${query}"${within ? ' in this date range' : ''}.`
-      : within === 1 ? 'No tracks modified today.'
-      : within ? `No tracks modified in the last ${within} days.`
+      : within === 'today' ? 'No tracks modified today.'
+      : within === 'month' ? 'No tracks modified this month.'
+      : within ? 'No tracks modified last month.'
       : 'Every track is marked as released.';
     $('list').replaceChildren(...rows, li);
     return;
@@ -1130,6 +1153,9 @@ function setShowReleased(on) {
   showCount();
 }
 $('show-released').onclick = () => setShowReleased(!showReleased);
+// The Released switch brings the marked tracks into the list, or takes them
+// out, without starting a new round.
+$('show-marked').onclick = () => { showMarked = !showMarked; applyFilter(); syncOrder(); render(); };
 // Changing a filter starts a new round over the tracks it keeps, and never
 // touches the track playing: a started track, sounding or paused, carries on.
 // Still in range, it moves to the top; left out, it stays on top of the list,
@@ -1146,8 +1172,8 @@ async function refilter() {
 // Pressing the selected chip again clears the date filter.
 for (const el of $('filter').querySelectorAll('.chip')) {
   el.onclick = () => {
-    const days = +el.dataset.days;
-    within = within === days ? 0 : days;
+    const range = el.dataset.range;
+    within = within === range ? '' : range;
     refilter();
   };
 }
@@ -1298,13 +1324,14 @@ document.addEventListener('keydown', e => {
   if (current && allTracks.has(current)) toggleReleased(current);
 });
 
-// 1, 3 and 7 press the Today, 3 days and 7 days chips, so pressing the
-// selected one again clears the filter just as a click does.
+// 1, 2 and 3 press the Today, This month and Last month chips, so pressing
+// the selected one again clears the filter just as a click does.
 document.addEventListener('keydown', e => {
-  if (!['1', '3', '7'].includes(e.key) || typing(e) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const range = { '1': 'today', '2': 'month', '3': 'last' }[e.key];
+  if (!range || typing(e) || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   e.preventDefault();
   if ($('filter').hidden) return;
-  $('filter').querySelector(`.chip[data-days="${e.key}"]`).click();
+  $('filter').querySelector(`.chip[data-range="${range}"]`).click();
 });
 
 // Shift+Right and Shift+Left jump 10 seconds, the YouTube Music keys.
